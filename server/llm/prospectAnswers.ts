@@ -24,16 +24,22 @@ export async function answerProspects(intent:ProspectIntent,read:Read,acc:ToolRu
  const rows=register.rows as Record<string,unknown>[]|undefined;
  if(register.available!==true||!rows)throw new Error('The visible prospect research register is unavailable.');
  const lines=['Prospect research targets — separate from operational pipeline, signed commitments and cash forecasts. A verifiable route is not an introduction.'];
- if(intent.kind==='prioritise')lines.push('The five explained below use the stored priority order. The source table includes the other eligible alternatives. Cash and in-kind tracks remain separate. Research face values are not forecasts. The priority index combines attractiveness and access. Comparable close dates and sponsor-specific conversion probabilities are unavailable; this ranking does not independently score those factors.');
+ if(intent.kind==='prioritise')lines.push('Cash-oriented research targets use the stored priority order, which combines attractiveness and access. Research face value is in ₹ lakh. Expected cash needs deal terms and a probability of closing. Neither is established for these targets.');
  if(intent.kind==='prioritise' && rows.length){
-  const find=(r:Record<string,unknown>,pattern:RegExp)=>Object.entries(r).find(([key])=>pattern.test(key))?.[1];
-  lines.push('','Start with the highest-priority eligible research targets below. Validate the route and cash feasibility before treating any target as a deal.');
-  for(const row of rows.slice(0,5)){
-   const name=find(row,/^(company|company_name|brand|brand_name|sponsor|prospect)$/i);
-   const approach=find(row,/(next_action|key_approach|recommended_approach|pitch|approach|activation_idea)/i);
-   const route=find(row,/(route_class|intro_route|route_classification)/i);
-   lines.push('- **'+cell(name)+'**'+(route?' — source route: '+cell(route):'')+(approach?'. Suggested approach from research: '+cell(approach):'. Next step: verify the contact route and sponsorship fit before outreach.'));
+  const track=(row:Record<string,unknown>)=>String(row.value_track??row.track??'').trim().toLowerCase();
+  const cash=rows.filter(row=>track(row)==='cash').slice(0,5);
+  const partners=rows.filter(row=>/in.kind|partner/i.test(track(row)));
+  const unclassified=rows.filter(row=>!track(row));
+  lines.push('', '| Rank | Cash research target | Cash potential | Strategic fit | Evidence strength | Time to close | Execution feasibility |','|---:|---|---|---|---|---|---|');
+  for(const [index,row] of cash.entries()){
+   const range=row.cash_potential_lakh??row.face_value_range_lakh_NOT_FORECAST;
+   const evidence=row.evidence?cell(row.evidence)+' (external research)':'Evidence unavailable';
+   const feasibility=[row.route_class&&`${cell(row.route_class)} route`,row.approach&&cell(row.approach)].filter(Boolean).join('. ')||'Route and approach unavailable';
+   lines.push(`| ${index+1} | ${cell(row.company)} | ${cell(range??'Unavailable')} face value; ${cell(row.cash_likelihood??'cash likelihood unavailable')} | ${cell(row.fit_inference??'Fit unavailable')} | ${evidence} | No observed close time | ${feasibility} |`);
   }
+  if(cash.length<5)lines.push('Fewer than five eligible cash research targets are visible in the returned register.');
+  if(partners.length)lines.push('', 'In-kind or partner track: '+partners.map(row=>cell(row.company)).join(', ')+'. The research treats these as partnership opportunities.');
+  if(unclassified.length)lines.push('Research targets with no documented value track: '+unclassified.map(row=>cell(row.company)).join(', ')+'.');
  }
  if(intent.kind==='status'){
   const opportunities=await read('list_records',{kind:'opportunities',filters:{search:intent.company},limit:25});

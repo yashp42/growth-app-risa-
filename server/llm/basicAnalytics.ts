@@ -284,6 +284,12 @@ export async function answerBasicAnalytics(intent: BasicAnalyticsIntent, read: R
       }
       if(leaders.length)lines.push('',`Largest observed absolute leakage: **${leaders.map(r=>r.name).join(', ')}** (${cell(leaders[0].leaked)} qualified brands without an opportunity). Compare its rate and base size before interpreting it as worse performance.`);
       else lines.push('', 'No positive M-17 leakage count was computable in the returned campaign cohort.');
+      const withProposalRate=evaluated.filter(r=>r.proposalRate!=null&&Number(r.proposalDen)>0);
+      if(withProposalRate.length){
+        const lowest=Math.min(...withProposalRate.map(r=>Number(r.proposalRate)));
+        const tied=withProposalRate.filter(r=>Number(r.proposalRate)===lowest);
+        lines.push(`Lowest observed timely-proposal conversion [M-19]: ${tied.map(r=>`${r.name} (${cell(r.proposalNum)} / ${cell(r.proposalDen)}, ${(lowest*100).toFixed(1)}%)`).join(', ')}. Read the cohort sizes alongside the rates. These observed rankings do not establish a stable performance difference or its cause.`);
+      }
       if(rows.length>=25)lines.push('This result is limited to the first 25 campaign records returned; a complete ranking needs a larger campaign query.');
       const channels=['warm','inbound','cold'];
       const channelEvidence=new Map<string,Record<string,Record<string,unknown>>>();

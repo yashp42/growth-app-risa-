@@ -1,4 +1,4 @@
-import { invoiceQuestion, readInvoiceAging, readSignedContributors } from '../llm/financialRecords.ts';
+import { contractLineQuestion, invoiceQuestion, readCollectedContributors, readHistoricalSignedContributors, readInvoiceAging, readSignedContributors } from '../llm/financialRecords.ts';
 import { INVESTIGATION_INSTRUCTIONS } from '../llm/investigation.ts';
 import { explicitTaskDeadline, isExplicitViewChangeRequest, isExplicitWriteRequest } from '../llm/actionIntent.ts';
 import { metricFallback } from '../llm/metricFallback.ts';
@@ -1179,14 +1179,20 @@ export function createAiApiRouter(
     }
 
     const pool = ensurePool();
-    const historicalDate = historicalPacingDate(parsed.data.message) ?? historicalSignedDate(parsed.data.message);
     const historicalMention = mentionsHistoricalEdition(parsed.data.message);
     const currentMention = mentionsCurrentEdition(parsed.data.message);
+    const historicalDate = currentMention ? undefined : historicalPacingDate(parsed.data.message) ?? historicalSignedDate(parsed.data.message);
     const mixedFinancial=historicalMention&&currentMention&&/\b(?:signed|receipts?|collected|cash)\b/i.test(parsed.data.message)&&!isExplicitWriteRequest(parsed.data.message);
     const historicalRead=historicalMention&&!currentMention&&!isExplicitWriteRequest(parsed.data.message);
+    const namedEditions = [...new Set(parsed.data.message.toUpperCase().match(/\bED-\d{4}(?:-[A-Z0-9]+)*\b/g) ?? [])];
+    const namedCurrent = namedEditions.filter(id => id !== 'ED-2025');
+    if(namedCurrent.length>1)throw new AppApiError(400,'AMBIGUOUS_EDITION','Name one current edition for this request.');
+    const namedEdition = namedCurrent[0] ?? namedEditions[0];
     const invoiceDate=invoiceQuestion(parsed.data.message) ? parsed.data.message.match(/\bas of (\d{4}-\d{2}-\d{2})\b/i)?.[1] : undefined;
+    if(invoiceDate && !isValidIsoDate(invoiceDate)) throw new AppApiError(400,'INVALID_DATE','Choose a valid invoice as-of date (YYYY-MM-DD).');
+    const contractLinesRequested = contractLineQuestion(parsed.data.message) && !isExplicitWriteRequest(parsed.data.message);
     const requestedEditionId =
-      (historicalDate || historicalRead ? 'ED-2025' : undefined) ?? parsed.data.edition_id ??
+      (namedEdition==='ED-2025'&&currentMention?undefined:namedEdition) ?? (historicalDate || historicalRead ? 'ED-2025' : undefined) ?? parsed.data.edition_id ??
       (parsed.data.record_class === 'historical_synthetic'
         ? 'ED-2025'
         : parsed.data.record_class === 'live'
@@ -1334,9 +1340,10 @@ export function createAiApiRouter(
     // Check human-only refusal BEFORE allowing any proposal or model loop
     const historicalWrite = isExplicitWriteRequest(question) &&
       (recordClass === 'historical_synthetic' || historicalMention);
+    const financeEvidenceRead = !isExplicitWriteRequest(question) && (invoiceQuestion(question) || contractLinesRequested || mixedFinancial);
     const refusalCheck = historicalWrite
       ? {refuse:true, reason:'The 2025 historical edition is read only. Change records through the current workspace.'}
-      : isHumanOnlyWriteRequest(question);
+      : financeEvidenceRead ? {refuse:false} : isHumanOnlyWriteRequest(question);
     const acc: ToolRunAccumulator = createToolAccumulator();
     const toolTrace: Array<Record<string, unknown>> = [];
     let finalAnswer = '';
@@ -1386,7 +1393,7 @@ export function createAiApiRouter(
     const readTool = (...params: Parameters<typeof executeReadTool>) => {
       const [name,raw,ctx,evidence]=params;
       let args=raw;
-      if(historicalRead && ['get_metric','get_series','get_sponsor_metrics','list_records'].includes(name) && raw && typeof raw==='object'){
+      if((historicalRead || (namedEdition && !historicalMention)) && ['get_metric','get_series','get_sponsor_metrics','list_records'].includes(name) && raw && typeof raw==='object'){
         args={...raw,edition_id:editionId};
       }
       if(name==='search_knowledge' && raw && typeof raw==='object') {
@@ -1448,71 +1455,127 @@ export function createAiApiRouter(
         policyNotes.push('A prospect’s estimated value cannot be booked as a receipt. [KB-03.5]');
       }
       finalAnswer = [reason + ' [KB-18.2]',...policyNotes].join('\n\n');
-    } else if (mixedFinancial) {
+    } else if (mixedFinancial || contractLinesRequested) {
       routeOverride='sql';
       const lines:string[]=[];
-      for(const scope of ([{editionId:editionId==='ED-2025'?'ED-2026-DEMO':editionId,recordClass:recordClass==='historical_synthetic'?'simulated':recordClass,asOf:editionId==='ED-2025'?getTodayIstIso():asOf},
-        {editionId:'ED-2025',recordClass:'historical_synthetic',asOf:'2025-04-20'}] as const)){
+      const currentScope = {editionId:editionId==='ED-2025'?'ED-2026-DEMO':editionId,recordClass:recordClass==='historical_synthetic'?'simulated':recordClass,asOf:editionId==='ED-2025'?getTodayIstIso():asOf} as const;
+      const historicalScope = {editionId:'ED-2025',recordClass:'historical_synthetic',asOf:'2025-04-20'} as const;
+      const scopes = mixedFinancial ? [historicalScope,currentScope] : [{editionId,recordClass,asOf}];
+      for(const scope of scopes){
+        const historical=scope.recordClass==='historical_synthetic';
         lines.push(`### ${scope.editionId} · ${scope.recordClass} · as of ${scope.asOf}`);
-        for(const [id,label] of [['M-02','Signed value'],['M-03','Signed cash'],['M-01','Cash collected']]){
+        const definitions = [
+          ['M-02','Signed value','Confirmed opportunity value'],
+          ['M-03','Signed cash',historical?'Confirmed values tagged cash':'Cash from eligible signed contract lines'],
+          ['M-04','Signed in-kind',historical?'Confirmed values tagged in-kind':'In-kind from eligible signed contract lines'],
+          ['M-01','Cash collected','Reconciled receipt allocations received before the festival, subject to the as-of cutoff'],
+        ];
+        const values=new Map<string,number>();
+        for(const [id,label,definition] of definitions){
           const result=await readTool('get_metric',{metric_id:id,edition_id:scope.editionId,as_of:scope.asOf},{
             pool,actorMemberId:actor.memberId,roles,defaultEditionId:config.editionIdDefault,userSeason:scope,
           },acc);
           toolTrace.push({tool_call_id:`finance-${scope.editionId}-${id}`,tool_name:'get_metric',status:'ok',summary:id,record_class:scope.recordClass,data_version:dataVersion});
           const row=(result.rows as Record<string,unknown>[]|undefined)?.[0];
-          lines.push(`- ${label}: ${row?.computable&&row.value!=null?formatInrCompact(row.value):'Unavailable. '+String(row?.reason??'No record returned.')} [${id}]`);
+          if(row?.computable&&row.value!=null)values.set(id,Number(row.value));
+          lines.push(`- ${label}: ${values.has(id)?formatInrCompact(values.get(id)):'Unavailable. '+String(row?.reason??'No metric record returned.')} [${id}] — ${definition}.`);
         }
-        if(scope.recordClass==='simulated'&&/\b(?:trace|records?|source)\b/i.test(question)&&profile.contractsScope==='all'&&!profile.redactFinancials){
+        if(profile.contractsScope!=='all'||profile.redactFinancials){
+          lines.push('Your role does not permit an edition-wide source record reconciliation.');
+        }else if(historical){
+          if(contractLinesRequested)lines.push('The 2025 source records are confirmed opportunities with support types. Signed contract line records are unavailable.');
+          const rows=await readHistoricalSignedContributors(pool,scope.asOf);
+          lines.push('', '| Confirmed opportunity | Sponsor | Support type | Value |','|---|---|---|---:|');
+          for(const r of rows)lines.push(financeTableRow(r.opportunity_id,r.sponsor_name,r.support_type,formatInrCompact(r.confirmed_value)));
+          if(Number(rows[0]?.row_count)>rows.length)lines.push('The row preview is limited to the first 100 confirmed opportunities.');
+          acc.citations.push({type:'record',id:'signed-opportunities:'+scope.editionId,title:'Confirmed opportunities and support types',record_class:scope.recordClass,data_version:dataVersion});
+        }else{
           const rows=await readSignedContributors(pool,scope.editionId,scope.recordClass,scope.asOf);
+          const count=Number(rows[0]?.row_count??0);
+          const totals=[Number(rows[0]?.line_total??0),Number(rows[0]?.cash_total??0),Number(rows[0]?.in_kind_total??0)];
           lines.push('', '| Sponsor | Opportunity | Contract | Contract line | Type | Value |','|---|---|---|---|---|---:|');
-          for(const r of rows.slice(0,50))lines.push(financeTableRow(r.sponsor_name,r.opportunity_id,r.contract_id,r.contract_line_id,r.consideration_type,formatInrCompact(r.value)));
-          if(rows.length>50)lines.push('The first 50 contributing lines are shown.');
+          for(const r of rows)lines.push(financeTableRow(r.sponsor_name,r.opportunity_id,r.contract_id,r.contract_line_id,r.consideration_type,formatInrCompact(r.value)));
+          lines.push('',count>rows.length
+            ? `Showing ${rows.length} of ${count} eligible rows. The totals include every eligible line.`
+            : `All ${count} eligible signed lines are shown for the edition and cutoff.`);
+          lines.push(`Contract-line totals: ${formatInrCompact(totals[0])} overall, ${formatInrCompact(totals[1])} cash and ${formatInrCompact(totals[2])} in-kind.`);
+          for(const [index,id] of ['M-02','M-03','M-04'].entries()){
+            const official=values.get(id);
+            if(official===undefined){lines.push(`[${id}] is unavailable, so its reconciliation is unknown.`);continue;}
+            const delta=Math.round((totals[index]-official)*100)/100;
+            lines.push(delta===0 ? `[${id}] agrees with the corresponding line total.` :
+              `[${id}] differs from the line total by ${formatInrCompact(Math.abs(delta))} (lines are ${delta>0?'higher':'lower'}). The metric uses the source definition above. Both values are retained pending source review.`);
+          }
           acc.citations.push({type:'record',id:'signed-contract-lines:'+scope.editionId,title:'Signed contract lines',record_class:scope.recordClass,data_version:dataVersion});
-          toolTrace.push({tool_call_id:'signed-contributors',tool_name:'list_records',status:'ok',summary:'Signed contract lines',record_class:scope.recordClass,data_version:dataVersion});
+          toolTrace.push({tool_call_id:'signed-contributors',tool_name:'list_records',status:'ok',summary:'Signed contract contributors',record_class:scope.recordClass,data_version:dataVersion});
+          if(mixedFinancial&&profile.receiptsScope==='all'){
+            const receipts=await readCollectedContributors(pool,scope.editionId,scope.recordClass,scope.asOf);
+            lines.push('', '| Receipt | Allocation | Contract | Receipt date (IST) | Allocated cash [M-01] |','|---|---|---|---|---:|');
+            for(const r of receipts)lines.push(financeTableRow(r.receipt_id,r.allocation_id,r.contract_id,r.received_date,formatInrCompact(r.amount)));
+            if(!receipts.length)lines.push('No eligible reconciled allocations were found.');
+            if(Number(receipts[0]?.row_count)>receipts.length)lines.push('Showing the first 100 eligible receipt allocations.');
+            if(values.has('M-01')&&values.get('M-01')!==Number(receipts[0]?.total??0))lines.push('The eligible receipt allocations do not reconcile to [M-01]. Both source results require review.');
+            acc.citations.push({type:'record',id:'collected-allocations:'+scope.editionId,title:'Reconciled receipt allocations',record_class:scope.recordClass,data_version:dataVersion});
+          }
         }
         lines.push('');
       }
       finalAnswer=lines.join('\n');
-    } else if (invoiceQuestion(question)) {
+    } else if (invoiceQuestion(question) && (financeEvidenceRead || /\b(?:task|reminder)s?\b/i.test(question))) {
       routeOverride='sql';
       const rows=await readInvoiceAging(pool,{editionId,recordClass,profile,actorMemberId:actor.memberId},asOf);
       if(!rows)finalAnswer='Your role does not have access to invoice allocation details.';
-      else if(!rows.length)finalAnswer=`No eligible invoice records were found in ${editionId} as of ${asOf}. An invoice without a record cannot be classified as overdue.`;
+      else if(recordClass==='historical_synthetic')finalAnswer=`### ${editionId} · as of ${asOf}\nThe historical edition has no invoice, payment schedule or receipt ledger. Actual cash collected [M-01], paid sponsors, receipt dates and overdue balances cannot be established from confirmed opportunities.`;
+      else if(!rows.length)finalAnswer=`No eligible invoice records were found in ${editionId} as of ${asOf}.`;
       else {
         const overdue=rows.filter(r=>r.overdue).sort((a,b)=>b.outstanding-a.outstanding||a.invoice_id.localeCompare(b.invoice_id));
         const ordered=[...overdue,...rows.filter(r=>!r.overdue)];
         const lines=[`### Invoice aging · ${editionId} · as of ${asOf}`,
-          'Received amounts use reconciled allocations explicitly linked to the invoice. Schedule-only allocations cannot be attributed to a specific invoice. Owners are taken from the linked opportunity.',
-          '| Sponsor | Invoice / contract | Due | Received | Outstanding | Overdue | Responsible owner | Receipt / allocation IDs |','|---|---|---|---:|---:|---:|---|---|'];
-        for(const r of ordered.slice(0,25))lines.push(financeTableRow(r.sponsor_name,`${r.invoice_id} / ${r.contract_id}`,r.due_date??'Missing schedule due date',formatInrCompact(r.received),r.ambiguous?'Unknown: schedule-only allocation':formatInrCompact(r.outstanding),
-          r.overdue===null?'Unknown':formatInrCompact(r.overdue?r.outstanding:0),r.owner_name??(r.owner_member_id?`Missing team member name (${r.owner_member_id})`:'Missing opportunity owner member ID'),
-          `${Array.isArray(r.receipt_ids)?r.receipt_ids.join(', '):'—'} / ${Array.isArray(r.allocation_ids)?r.allocation_ids.join(', '):'—'}`));
-        if(ordered.length>25)lines.push('The first 25 invoices are shown, with overdue balances first.');
+          'Received amounts use reconciled allocations linked to an invoice. A schedule-only payment leaves invoice attribution unknown. Zero received means no qualifying invoice allocation was recorded.',
+          '| Sponsor | Invoice / contract | Invoiced | Due / schedule | Received | Receipt dates | Outstanding | Overdue | Owner / opportunity history | Receipt / allocation IDs |',
+          '|---|---|---:|---|---:|---|---:|---:|---|---|'];
+        const refs=(values:unknown)=>Array.isArray(values)&&values.length?values.join(', '):'—';
+        for(const r of ordered)lines.push(financeTableRow(r.sponsor_name,`${r.invoice_id} / ${r.contract_id}`,formatInrCompact(r.amount),
+          r.due_date?`${r.due_date} / ${r.schedule_item_id}`:'Missing linked schedule due date',
+          r.ambiguous?`${formatInrCompact(r.received)} explicitly allocated; total unknown`:formatInrCompact(r.received),
+          refs(r.receipt_dates),r.ambiguous?'Unknown: schedule-only allocation':formatInrCompact(r.outstanding),
+          r.overdue===null?'Unknown':formatInrCompact(r.overdue?r.outstanding:0),
+          `${r.owner_name??(r.owner_member_id?`Missing team member name (${r.owner_member_id})`:'Missing opportunity stage owner_member_id')} / ${r.opportunity_id} / ${r.owner_source_id??'no stage history'}`,
+          `${refs(r.receipt_ids)} / ${refs(r.allocation_ids)}`));
         acc.citations.push({type:'record',id:'invoice-aging:'+editionId,title:'Invoices, schedules, receipt allocations and opportunity owners',record_class:recordClass,data_version:dataVersion});
         toolTrace.push({tool_call_id:'invoice-aging',tool_name:'list_records',status:'ok',summary:'Invoice aging records',record_class:recordClass,data_version:dataVersion});
-        const draftRequested=/\b(?:prepare|draft)\b[^.!?]{0,100}\btasks?\b/i.test(question);
-        const noCreate=/\b(?:do not|don’t|don't|never)\s+create\b/i.test(question);
+        const draftRequested=/\b(?:prepare|draft|propose)\b[^.!?]{0,100}\b(?:task|reminder)s?\b/i.test(question);
+        const noCreate=/\b(?:do not|don’t|don't|never)\s+(?:create|save)\b/i.test(question);
+        const awaitingApproval=/\b(?:until|before|after|wait for)\b[^.!?]{0,55}\b(?:confirm|approval|confirmation|approve)\b/i.test(question);
         if(draftRequested||(!noCreate&&/\bcreate\b[^.!?]{0,100}\btasks?\b/i.test(question))){
           const tokens=question.toLowerCase().split(/[^a-z0-9_-]+/);
           const ids=overdue.filter(r=>tokens.includes(r.invoice_id.toLowerCase()));
-          const mentionedInvoice=tokens.some(t=>/^inv(?:oice)?[-_]?[a-z]*\d/i.test(t));
-          const selected=ids.length===1?ids[0]:!mentionedInvoice&&overdue.length===1?overdue[0]:undefined;
+          const mentionedInvoice=tokens.some(t=>/^inv?(?:oice)?[-_]?[a-z]*\d/i.test(t));
+          const bulk=/\b(?:all|each|every)\b/i.test(question);
+          const selected=ids.length?ids:mentionedInvoice?[]:bulk?overdue:/\b(?:first|largest|highest|top)\b/i.test(question)?overdue.slice(0,1):overdue.length===1?overdue:[];
           if(!overdue.length)lines.push('No invoice with a documented overdue balance is available for follow-up.');
-          else if(!selected)lines.push('Choose one overdue invoice ID so I can prepare its task.');
-          else if(!selected.owner_member_id||!selected.owner_name)lines.push('The linked opportunity needs a verified owner before I can prepare the task.');
-          else if(noCreate||!requestedTaskDeadline){
-            lines.push('', '**Follow-up task draft**',
-              `- Owner: ${selected.owner_name}`,
-              `- Deadline: ${requestedTaskDeadline??'Please provide a deadline'}`,
-              `- Linked record: invoice ${selected.invoice_id}`,
-              `- Description: Follow up with ${selected.sponsor_name} about the ${formatInrCompact(selected.outstanding)} overdue on this invoice and confirm payment timing.`);
-          }
+          else if(!selected.length)lines.push('Choose an overdue invoice ID or ask for follow-ups for all overdue invoices.');
           else {
-            const description=`Follow up with ${selected.sponsor_name} on invoice ${selected.invoice_id} and confirm payment timing.`;
-            const prep=await prepareProposeChanges({actions:[{type:'create_task',payload:{title:description,task_type:'follow_up',owner_member_id:selected.owner_member_id,due_at:requestedTaskDeadline,linked_type:'invoice',linked_id:selected.invoice_id},summary:description}],reason:'Follow up on a documented overdue invoice.'},{actorMemberId:actor.memberId,roles,editionId,recordClass,asOf,queryId,pool,question});
-            lines.push('',prep.answer);
-            collectedActions.push(...prep.actions);pendingActionInserts.push(...prep.pendingInserts);
-            routeOverride='action';
+            const inputDeadline=explicitTaskDeadline(question.replace(/\bas of (?:today|\d{4}-\d{2}-\d{2})\b/gi,''));
+            const suggestDeadline=/\b(?:suggest|recommend|propose)\w*\b[^.!?]{0,45}\bdeadlines?\b/i.test(question);
+            const nextWorkday=new Date(getTodayIstIso()+'T00:00:00Z');
+            do {nextWorkday.setUTCDate(nextWorkday.getUTCDate()+1);} while ([0,6].includes(nextWorkday.getUTCDay()));
+            const deadline=inputDeadline??(suggestDeadline?nextWorkday.toISOString().slice(0,10)+'T18:00:00+05:30':null);
+            const proposals=[];
+            lines.push('', '**Follow-up task drafts**');
+            for(const item of selected){
+              if(!item.owner_member_id||!item.owner_name){lines.push(`- ${item.invoice_id}: the linked opportunity needs a verified owner.`);continue;}
+              const description=`Follow up with ${item.sponsor_name} on invoice ${item.invoice_id} and confirm payment timing.`;
+              lines.push(`- ${item.invoice_id} — ${item.owner_name}. ${description} Deadline: ${deadline??'Please provide a deadline'}${suggestDeadline&&!inputDeadline?' (suggested next business day, 18:00 IST)':''}.`);
+              if(deadline)proposals.push({type:'create_task',payload:{title:description,task_type:'follow_up',owner_member_id:item.owner_member_id,due_at:deadline,linked_type:'invoice',linked_id:item.invoice_id},summary:description});
+            }
+            if(proposals.length&&(!noCreate||awaitingApproval)){
+              if(proposals.length>4)lines.push('The first four proposals are ready for review. The remaining drafts require a separate request.');
+              const prep=await prepareProposeChanges({actions:proposals.slice(0,4),reason:'Follow up on documented overdue invoices.'},{actorMemberId:actor.memberId,roles,editionId,recordClass,asOf,queryId,pool,question});
+              lines.push('',prep.answer);
+              collectedActions.push(...prep.actions);pendingActionInserts.push(...prep.pendingInserts);
+              routeOverride='action';
+            }
           }
         }
         finalAnswer=lines.join('\n');
@@ -2322,7 +2385,7 @@ export function createAiApiRouter(
       finalAnswer += `\n\n**Not fully answered:** I could not complete these requested parts from the evidence collected: ${missingAnswerSections.join('; ')}. The answer above is partial; I will not fill those gaps with guesses.`;
     }
 
-    const answerBlocks: AnswerBlock[] = refusalCheck.refuse || mixedFinancial
+    const answerBlocks: AnswerBlock[] = refusalCheck.refuse || mixedFinancial || contractLinesRequested
       ? []
       : buildAnswerBlocks({
           toolResults: acc.toolResults,

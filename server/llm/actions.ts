@@ -2668,6 +2668,25 @@ export async function executeAiActionInTransaction(
           String(payload.linked_id)
         );
       }
+      if (payload.linked_type === 'invoice' && payload.task_type === 'follow_up') {
+        const invoiceId = String(payload.linked_id);
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`invoice-follow-up:${edition.recordClass}:${invoiceId}`]);
+        const linked = await client.query(
+          `SELECT i.invoice_id FROM public.invoice i
+            JOIN public.contract c ON c.contract_id=i.contract_id AND c.record_class=i.record_class
+            JOIN public.opportunity o ON o.opportunity_id=c.opportunity_id AND o.record_class=c.record_class
+           WHERE i.invoice_id=$1 AND i.record_class=$2 AND o.edition_id=$3
+             AND NOT i.is_deleted AND NOT c.is_deleted AND NOT o.is_deleted AND i.status<>'cancelled'`,
+          [invoiceId, edition.recordClass, edition.editionId]
+        );
+        if (!linked.rows.length) throw new AppApiError(404,'INVOICE_NOT_FOUND','The invoice is unavailable in this edition.');
+        const existing = await client.query(
+          `SELECT task_id FROM public.task WHERE linked_type='invoice' AND linked_id=$1 AND record_class=$2
+             AND task_type='follow_up' AND status NOT IN ('done','cancelled') AND NOT is_deleted LIMIT 1`,
+          [invoiceId, edition.recordClass]
+        );
+        if (existing.rows.length) throw new AppApiError(409,'DUPLICATE_INVOICE_FOLLOW_UP','An open follow-up already exists for this invoice. Review it in Tasks.');
+      }
       const taskId = generatePrefixedId('TK-');
       const tRes = await client.query<Record<string, unknown>>(
         `INSERT INTO public.task (
