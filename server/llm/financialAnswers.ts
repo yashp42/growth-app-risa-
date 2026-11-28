@@ -5,7 +5,7 @@ import { isExplicitWriteRequest } from './actionIntent.ts';
 import { compareReceivableUrgency, documentedOverdueAmount } from './receivableTiming.ts';
 const cell=(v:unknown)=>String(v??'—').split('|').join(String.fromCharCode(92)+'|').replace(/[\r\n]/g,' ');
 const money=(v:unknown)=>'₹'+Number(v).toLocaleString('en-IN',{maximumFractionDigits:2});
-export type FinancialIntent='activation_inventory'|'inventory_policy'|'scenario_comparison'|'scenario_version'|'scenario_probability'|'base_pacing'|'forecast_actual'|'collection_status'|'cash_position';
+export type FinancialIntent='activation_inventory'|'inventory_policy'|'scenario_comparison'|'scenario_version'|'scenario_probability'|'base_pacing'|'forecast_actual'|'collection_assumption'|'collection_status'|'cash_position';
 export function financialIntent(question:string,hasFilters=false):FinancialIntent|null {
  if(hasFilters||isExplicitWriteRequest(question))return null;
  if(/\b(?:change|update|set|revise|replace)\b.{0,60}\b(?:forecast|expected|stretch|projection|projected)\b/i.test(question))return null;
@@ -14,6 +14,7 @@ export function financialIntent(question:string,hasFilters=false):FinancialInten
  // position request instead of asking the model to expose internal tools.
  if(/\bbudget\b/i.test(question)&&! /\b(?:spend|expenses?|operating costs?|budget target|approved target)\b/i.test(question)&&(/\b(?:sponsorship|sponsor|our|current|season|202[56])\b/i.test(question)||/^\s*(?:what(?:'s| is)\s+)?budget\s*[?.!]*\s*$/i.test(question)))return 'cash_position';
  if(inventoryPolicyIntent(question))return 'inventory_policy';
+ if(/\bcollection rate\b/i.test(question) && /\b(?:measured|assum(?:ption|ed)|model prior)\b/i.test(question)) return 'collection_assumption';
  if(/\bactivations?\b/i.test(question)&&/\b(slots?|price|prices|pricing|cost|costs|inventory|how many)\b/i.test(question))return 'activation_inventory';
  if(/\b(forecast|expected|stretch|projection|projected)\b/i.test(question)&&/\b(collected|received|receipts|actual|already paid)\b/i.test(question))return 'forecast_actual';
  if(/\b(?:signed|signings|commitments?)\b/i.test(question)&&/\bbase\b/i.test(question)&&
@@ -164,6 +165,14 @@ export async function answerFinancial(intent:FinancialIntent,read:Read,acc:ToolR
    if(reported<scenarios.length||reported===0) lines.push('A probability for this threshold is unavailable for every scenario that is not listed. It cannot be calculated from the published percentiles alone.');
   }
   lines.push('', 'These are model outputs conditional on the approved assumptions. Actual collected cash is a separate measure.');
+ }else if(intent==='collection_assumption'){
+  await read('search_knowledge',{query:'pre festival collection rate measured historical cash discipline Beta AS-01 AS-02 model assumptions'});
+  const assumptions=await Promise.all(['AS-01','AS-02'].map(id=>read('get_register',{kind:'assumption',id})));
+  const rows=assumptions.flatMap(result=>(result.rows??[]) as Record<string,unknown>[]);
+  if(!rows.length)return 'The approved collection assumptions could not be retrieved.';
+  lines.push('The approved model uses collection-rate assumptions. The 2025 source has no payment ledger from which to measure this rate.');
+  for(const row of rows)lines.push(`- ${cell(row.variable)}: ${cell(row.frozen_value)} [${cell(row.assumption_id)}].`);
+  if(acc.citations.some(c=>c.id==='KB-08.1'))lines.push('Observed collections in an operational edition use reconciled receipts. Use M-06 for the measured share of signed cash collected. [KB-08.1]');
  }else if(intent==='activation_inventory'){
   const result=await read('get_register',{kind:'inventory',id:'activation'});
   if(result.available!==true)throw new Error('Inventory sources are unavailable.');
@@ -172,6 +181,14 @@ export async function answerFinancial(intent:FinancialIntent,read:Read,acc:ToolR
    lines.push('','Source: ['+cell(data.dataset_id??'unavailable inventory source')+']');
    const rows=data.rows as Record<string,unknown>[]|undefined;
    if(!rows?.length){lines.push('No matching activation rows were returned from this source.');continue;}
+   const assumptions=rows.find(r=>r.slots!=null&&r.price_lo!=null&&r.price_mode!=null&&r.price_hi!=null);
+   if(assumptions){
+    lines.push(`${cell(assumptions.slots)} slots. Modelled realised price per slot: ${formatScenarioCash(assumptions.price_lo)} low, ${formatScenarioCash(assumptions.price_mode)} most likely, ${formatScenarioCash(assumptions.price_hi)} high.`);
+    if(Number(assumptions.addon)===1)lines.push('Activation is an add-on.');
+    if(assumptions.adv_share!=null)lines.push(`Upfront share in the model: ${(Number(assumptions.adv_share)*100).toFixed(0)}%.`);
+    if(assumptions.stretch_mean_sold!=null)lines.push(`The approved Stretch model averages ${cell(assumptions.stretch_mean_sold)} activations sold.`);
+    continue;
+   }
    const columns=data.columns as string[];lines.push('| '+columns.map(cell).join(' | ')+' |','| '+columns.map(()=>'---').join(' | ')+' |');
    for(const row of rows)lines.push('| '+columns.map(k=>cell(row[k])).join(' | ')+' |');
   }
@@ -273,6 +290,12 @@ export async function answerFinancial(intent:FinancialIntent,read:Read,acc:ToolR
      const row=(result.rows as Record<string,unknown>[]|undefined)?.[0];
      if(row?.computable && row.value!=null) lines.push((index===0?'Total signed value':'Cash-type signed value')+': '+formatScenarioCash(Number(row.value)/100000)+' ['+(index===0?'M-02':'M-03')+'].');
     });
+    if(/\bcollection rate\b/i.test(options.question??'')) {
+     const model=await Promise.all(['AS-01','AS-02'].map(id=>read('get_register',{kind:'assumption',id})));
+     for(const result of model)for(const row of (result.rows??[]) as Record<string,unknown>[]){
+      lines.push(`Model assumption · ${cell(row.variable)}: ${cell(row.frozen_value)} [${cell(row.assumption_id)}].`);
+     }
+    }
    }
   }else{
    const rate=s.computable&&s.value!=null?Number(s.value):null;

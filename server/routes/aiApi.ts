@@ -1592,12 +1592,16 @@ export function createAiApiRouter(
       const cutoff=Date.parse(asOf+'T23:59:59+05:30')-5*86400000;
       const stale=((data.rows??[]) as Record<string,unknown>[]).filter(row=>Date.parse(String(row.stage_since))<cutoff)
         .sort((a,b)=>Date.parse(String(a.stage_since))-Date.parse(String(b.stage_since)));
-      const selected=stale.find(row=>row.owner_member_id&&row.owner_name&&row.opportunity_id);
+      const mentioned=stale.filter(row=>row.opportunity_id&&question.toLowerCase().includes(String(row.opportunity_id).toLowerCase()));
+      const chooseFirst=/\b(?:oldest|highest priority|first|most overdue)\b/i.test(question);
+      const selected=mentioned.length===1?mentioned[0]:stale.length===1||chooseFirst?stale[0]:undefined;
       const definition='No proposal deadline is used here. For this review, an open proposal is flagged when its Proposal Sent stage has been unchanged for more than five days. This is a follow-up heuristic.';
       if(!stale.length){
         finalAnswer=definition+' No matching proposal with a qualifying recorded stage date was found in the returned records.';
       }else if(!selected){
-        finalAnswer=definition+' Aged proposals were found for '+stale.map(row=>String(row.sponsor_name)).join(', ')+'. The responsible owner is missing from the returned evidence. Please assign or identify an owner before drafting a task.';
+        finalAnswer=definition+' Please clarify which opportunity you want to follow up. '+stale.map(row=>`${row.sponsor_name} (${row.opportunity_id}, ${row.owner_name??'owner unavailable'})`).join(', ')+'. I can prepare the task for confirmation once you choose an opportunity and deadline.';
+      }else if(!selected.owner_member_id||!selected.owner_name){
+        finalAnswer=definition+` The responsible owner is missing for opportunity ${selected.opportunity_id}. Assign or identify the owner before drafting its task.`;
       }else{
         const title='Follow up with '+String(selected.sponsor_name);
         const description=title+' on '+String(selected.name??selected.opportunity_id)+' and confirm the decision date or next step.';
@@ -1712,7 +1716,7 @@ export function createAiApiRouter(
         finalAnswer = deterministicGeneralAdvice(question);
       }
     } else if (!flexibleInvestigation && (campaignLookup || operationalQuery || basicIntent || prospectQuery || financialQuery || strategyQueries.length)) {
-      routeOverride = financialQuery === 'scenario_probability' ? 'lookup' : financialQuery === 'scenario_version' || financialQuery === 'inventory_policy' ? 'rag' : basicIntent === 'handoff_explanation' ? 'rag' : basicIntent === 'funnel_bottleneck' ? 'hybrid'
+      routeOverride = financialQuery === 'scenario_probability' ? 'lookup' : financialQuery === 'scenario_version' || financialQuery === 'inventory_policy' || financialQuery === 'collection_assumption' ? 'rag' : basicIntent === 'handoff_explanation' ? 'rag' : basicIntent === 'funnel_bottleneck' ? 'hybrid'
         : operationalQuery || basicIntent || prospectQuery?.kind === 'routes' || financialQuery === 'activation_inventory' ? 'sql' : 'hybrid';
       usedMetrics = Boolean(basicIntent || financialQuery || strategyQueries.length);
       usedKnowledge = !operationalQuery || financialQuery === 'cash_position' || strategyQueries.length > 0;

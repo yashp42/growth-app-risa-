@@ -52,6 +52,10 @@ try {
   assert.equal((await request('/api/health')).status, 200);
   token = (await must('/api/auth/demo', 'POST', {})).access_token;
   assert.ok(token);
+  const invalidDate = await request('/api/ai/chat','POST', { ...dates, message:'Show overdue invoices as of 2026-02-30.' });
+  assert.equal(invalidDate.status,400);
+  const unknownEdition = await request('/api/ai/chat','POST', { ...dates, message:'Show signed contract lines for ED-2099-UNKNOWN.' });
+  assert.equal(unknownEdition.status,404);
   const operational = await metric(scope.edition_id, scope.record_class, asOf);
   const historical = await metric('ED-2025', 'historical_synthetic', '2025-04-20');
   const toMap = payload => new Map((payload.results ?? payload.metrics).map(row=>[row.metric_id,row]));
@@ -110,6 +114,12 @@ try {
         assert.ok(task.payload.due_at);
         assert.equal((await liveTasks(task.payload.title)).length,0);
         if (confirm) {
+          for(const proposal of actions.slice(1)){
+            await must('/api/actions/'+proposal.ai_action_id+'/cancel','POST',{});
+            pending.delete(proposal.ai_action_id);
+            assert.equal((await request('/api/actions/'+proposal.ai_action_id+'/confirm','POST',{ payload_hash:proposal.payload_hash })).status,409);
+            assert.equal((await liveTasks(proposal.payload.title)).length,0);
+          }
           const before = await must('/api/version');
           const confirmation = await must('/api/actions/'+task.ai_action_id+'/confirm','POST',{ payload_hash: task.payload_hash });
           savedTask = confirmation.action.created_record_id;

@@ -2,15 +2,23 @@
 
 A working growth center for the RISA Labs Growth APM assignment, Challenge B: maximize sponsorship cash collected before a Bengaluru college festival. Dashboard, campaigns, pipeline, tasks, collections and the embedded Growth Analyst use persistent application records.
 
-**Demo:** https://sponsorship-growth-platform.onrender.com
+**Demo** [Open the Growth Center on Render](https://sponsorship-growth-platform.onrender.com). Use **Enter demo** for reviewer access.
 
 The free host can take about a minute to wake up. Simulated, historical, research and modelled sources are labelled separately. Start with the [reviewer workflow and assignment mapping](docs/chatbot-reliability-and-reviewer-guide.md).
+
+## Review Part 2
+
+1. Open **Overview** and **Analytics** to inspect cash against the approved gates, campaign conversion, the funnel and scenario outlook. The campaign workspace shows the records, owners and tasks behind those measures.
+2. In **Growth Analyst**, ask for signed contract lines and M-02/M-03 reconciliation. Ask about 2025 in the same conversation to see the historical figures and why collected cash is unavailable.
+3. Ask for overdue invoices and owner-linked follow-up tasks with suggested deadlines. Review the invoice and owner record IDs, open the proposal, then confirm only the task you intend to create. The confirmed card shows the new task ID and the execution workspace reads it from PostgreSQL.
 
 ## Architecture and setup
 
 React 19, TypeScript, Vite and Tailwind provide the interface; TanStack Query manages server state. One Node/Express process serves frontend and API. Supabase supplies authentication/PostgreSQL; `pg` and Zod support queries and argument validation. OpenRouter and optional Groq use server-side keys. Voice uses browser speech APIs; no server transcription service is introduced.
 
 Use Node 22.18 or later. Copy `.env.example` to `.env`, configure server-side variables and never commit secrets.
+
+Configure `DATABASE_URL` with the scoped PostgreSQL service connection, `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` for authentication, and `EDITION_ID_DEFAULT` for the current edition. The reviewer demo uses `DEMO_LOGIN_EMAIL` and `DEMO_LOGIN_PASSWORD` on the server. Set `OPENROUTER_API_KEY` and the configured free model IDs for model-assisted interpretation. The existing optional Groq fallback uses `GROQ_API_KEY`. See [.env.example](.env.example) for the full list.
 
 ```sh
 npm ci
@@ -34,7 +42,8 @@ The browser calls Express, never PostgreSQL or model providers. Verified roles a
 ## Analyst behavior
 
 - Common financial and research reads use server plans without inference. Other questions use business task context, relevant tools and current evidence.
-- Prospect recommendations use the visible research register and stored priority index, with route/uncertainty caveats and source approach fields. They do not promote targets into pipeline or forecasts.
+- The Analyst defaults to the configured current edition and resolves an explicit historical request per message. Signed contract and invoice evidence come from scoped PostgreSQL records. Invoice amounts use explicitly linked, reconciled receipt allocations.
+- Prospect recommendations rank the visible cash research track by its stored priority index, show fit, evidence, execution and missing timing data, and report in-kind partners separately.
 - RAG retrieves strategy, definitions and provenance from PostgreSQL knowledge chunks. Current figures use database tools. Follow-up wording can inform retrieval; old answers are not current numeric evidence.
 - Numeric checks reject unsupported amounts. Additional structured checks catch specific wrong-sponsor, wrong-metric and operational edition/date errors. They are not proof that every causal or natural-language claim is correct.
 - Unsupported explanation is withheld; verified financial facts can still be restated. Missing information is explicit.
@@ -59,6 +68,12 @@ npm run lint
 npm run build
 npx tsx --test scripts/test*.ts
 
+# Eight deployed Part 2 prompts and dashboard metric checks
+node scripts/part2-signoff.mjs
+
+# Explicit live confirmation, cancellation, persistence and cleanup of one demo task
+node scripts/part2-signoff.mjs --confirm-demo-task
+
 # LIVE database retrieval, no inference requests
 npx tsx scripts/eval-retrieval.ts --write --adopt
 
@@ -75,7 +90,7 @@ API evaluation checkpoints are compressed, actor-bound administrative audit snap
 
 The original 66-question bank, eight extra cases, expected answers, seeds and metrics are unchanged. Retrieval recall is reference coverage, not answer accuracy. Mocked tests are not live accuracy. Release gates require a completed Full run, at least 90% overall and 100% in Permissions, Action execution and Missing information, with qualitative review of subjective criteria.
 
-Current validation evidence is recorded in the pull request. No completed live release-gate score is claimed here. The runtime checkpoint path still needs a deployed database permission smoke check.
+Current acceptance evidence and known limits are in the [Part 2 sign-off](docs/part-2-signoff.md). The eight targeted product checks and the broader Analyst evaluation bank are reported separately.
 
 ## Sources and limitations
 
@@ -83,4 +98,4 @@ Source registers, benchmarks, approved scenarios, metric definitions and origina
 
 Browser speech support varies; recognition may use the browser vendor's service. Lexical retrieval can miss passages: measure candidates before adoption. Structured financial checks cover specific patterns, not arbitrary reasoning. Duplicate/absent fixtures and subjective recommendations require human review.
 
-Submission requires **exactly three strategy slides**, author name on slide one, the working product and this README. The [reviewer guide](docs/chatbot-reliability-and-reviewer-guide.md) maps the demonstration to all six scoring areas.
+The [reviewer guide](docs/chatbot-reliability-and-reviewer-guide.md) provides the product demonstration path and the assignment mapping.

@@ -4,7 +4,7 @@ import type { ToolRunAccumulator } from './tools.ts';
 export type BasicAnalyticsIntent = 'signed' | 'signed_cash_followup' | 'partnership_counts' | 'deal_size' | 'target_pacing' | 'campaign_conversion' | 'campaign_leakage' | 'funnel_bottleneck' | 'handoff_explanation' | 'named_campaign_funnel' | 'campaign_pair' | 'historical_funnel_compare' | 'channel_performance' | 'channel_why' | 'channel_actions' | 'channel_full_diagnosis';
 const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
 export function mentionsHistoricalEdition(question: string): boolean {
-  return /\b(?:2025|(?:last|previous|prior) (?:year|season|edition)|historical (?:edition|season|funnel))\b/i.test(question);
+  return /\b(?:2025|(?:last|previous|prior) (?:year|season|edition)|historical (?:edition|season|funnel|pre[- ]festival|cash|collection|sponsorship))\b/i.test(question);
 }
 
 export function mentionsCurrentEdition(question: string): boolean {
@@ -380,7 +380,13 @@ export async function answerBasicAnalytics(intent: BasicAnalyticsIntent, read: R
       }
     }
     lines.push('', 'Signed commitments are distinct from cash collected.');
-    if(options.question&&historicalSignedDate(options.question))lines.push('The point-in-time cutoff includes activity through the end of the selected date in IST.');
+    if(options.question&&historicalSignedDate(options.question)){
+      const pacing=firstRow(await read('get_metric',{metric_id:'M-08'}));
+      if(pacing?.computable&&pacing.value!=null)lines.push(`The separate pacing measure recorded ${money(pacing.value)} [M-08]. Pacing excludes pre-season premium campaigns and uses currently confirmed deals that reached confirmation by the cutoff. The opportunity count above uses the complete as-of population [M-09].`);
+      lines.push('The point-in-time cutoff includes activity through the end of the selected date in IST.');
+      await read('search_knowledge',{query:'state denominator latest full-state version as of cutoff IST provenance rules every answer follows'});
+      if(acc.citations.some(c=>c.id==='KB-16.4'))lines.push('Point-in-time source rule [KB-16.4].');
+    }
     await read('search_knowledge', { query: 'signed sponsorship cash type in kind synthetic dataset payment records' });
     if (historical && acc.citations.some(c => c.id === 'KB-02.1' && !c.history)) {
       lines.push('The original dataset has no receipts, so actual cash collected cannot be established. [KB-02.1]');

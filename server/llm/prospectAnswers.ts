@@ -27,7 +27,8 @@ export async function answerProspects(intent:ProspectIntent,read:Read,acc:ToolRu
  if(intent.kind==='prioritise')lines.push('Cash-oriented research targets use the stored priority order, which combines attractiveness and access. Research face value is in ₹ lakh. Expected cash needs deal terms and a probability of closing. Neither is established for these targets.');
  if(intent.kind==='prioritise' && rows.length){
   const track=(row:Record<string,unknown>)=>String(row.value_track??row.track??'').trim().toLowerCase();
-  const cash=rows.filter(row=>track(row)==='cash').slice(0,5);
+  const rankedCash=rows.filter(row=>track(row)==='cash');
+  const cash=rankedCash.slice(0,5);
   const partners=rows.filter(row=>/in.kind|partner/i.test(track(row)));
   const unclassified=rows.filter(row=>!track(row));
   lines.push('', '| Rank | Cash research target | Cash potential | Strategic fit | Evidence strength | Time to close | Execution feasibility |','|---:|---|---|---|---|---|---|');
@@ -38,6 +39,7 @@ export async function answerProspects(intent:ProspectIntent,read:Read,acc:ToolRu
    lines.push(`| ${index+1} | ${cell(row.company)} | ${cell(range??'Unavailable')} face value; ${cell(row.cash_likelihood??'cash likelihood unavailable')} | ${cell(row.fit_inference??'Fit unavailable')} | ${evidence} | No observed close time | ${feasibility} |`);
   }
   if(cash.length<5)lines.push('Fewer than five eligible cash research targets are visible in the returned register.');
+  if(rankedCash.length>5)lines.push('Other cash targets marked Pursue now: '+rankedCash.slice(5).map(row=>cell(row.company)).join(', ')+'.');
   if(partners.length)lines.push('', 'In-kind or partner track: '+partners.map(row=>cell(row.company)).join(', ')+'. The research treats these as partnership opportunities.');
   if(unclassified.length)lines.push('Research targets with no documented value track: '+unclassified.map(row=>cell(row.company)).join(', ')+'.');
  }
