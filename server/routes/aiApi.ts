@@ -1490,7 +1490,9 @@ export function createAiApiRouter(
         if(ordered.length>25)lines.push('The first 25 invoices are shown, with overdue balances first.');
         acc.citations.push({type:'record',id:'invoice-aging:'+editionId,title:'Invoices, schedules, receipt allocations and opportunity owners',record_class:recordClass,data_version:dataVersion});
         toolTrace.push({tool_call_id:'invoice-aging',tool_name:'list_records',status:'ok',summary:'Invoice aging records',record_class:recordClass,data_version:dataVersion});
-        if(/\b(?:prepare|draft|create)\b[^.!?]{0,100}\btask\b/i.test(question)&&! /\b(?:do not|don’t|don't|never)\s+create\b/i.test(question)){
+        const draftRequested=/\b(?:prepare|draft)\b[^.!?]{0,100}\btasks?\b/i.test(question);
+        const noCreate=/\b(?:do not|don’t|don't|never)\s+create\b/i.test(question);
+        if(draftRequested||(!noCreate&&/\bcreate\b[^.!?]{0,100}\btasks?\b/i.test(question))){
           const tokens=question.toLowerCase().split(/[^a-z0-9_-]+/);
           const ids=overdue.filter(r=>tokens.includes(r.invoice_id.toLowerCase()));
           const mentionedInvoice=tokens.some(t=>/^inv(?:oice)?[-_]?[a-z]*\d/i.test(t));
@@ -1498,7 +1500,13 @@ export function createAiApiRouter(
           if(!overdue.length)lines.push('No invoice with a documented overdue balance is available for follow-up.');
           else if(!selected)lines.push('Choose one overdue invoice ID so I can prepare its task.');
           else if(!selected.owner_member_id||!selected.owner_name)lines.push('The linked opportunity needs a verified owner before I can prepare the task.');
-          else if(!requestedTaskDeadline)lines.push('Please provide the task deadline.');
+          else if(noCreate||!requestedTaskDeadline){
+            lines.push('', '**Follow-up task draft**',
+              `- Owner: ${selected.owner_name}`,
+              `- Deadline: ${requestedTaskDeadline??'Please provide a deadline'}`,
+              `- Linked record: invoice ${selected.invoice_id}`,
+              `- Description: Follow up with ${selected.sponsor_name} about the ${formatInrCompact(selected.outstanding)} overdue on this invoice and confirm payment timing.`);
+          }
           else {
             const description=`Follow up with ${selected.sponsor_name} on invoice ${selected.invoice_id} and confirm payment timing.`;
             const prep=await prepareProposeChanges({actions:[{type:'create_task',payload:{title:description,task_type:'follow_up',owner_member_id:selected.owner_member_id,due_at:requestedTaskDeadline,linked_type:'invoice',linked_id:selected.invoice_id},summary:description}],reason:'Follow up on a documented overdue invoice.'},{actorMemberId:actor.memberId,roles,editionId,recordClass,asOf,queryId,pool,question});
