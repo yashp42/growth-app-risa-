@@ -13,8 +13,6 @@
 .voice-composer-slot .analyst-composer {background:#d2ffe809;border-color:#bdedcf33;box-shadow:none;}
 .voice-composer-slot button[type=submit] {background:#b9edcc;color:#153a2c;}
 .voice-composer-slot button[aria-label$="voice dictation"] {display:none;}
-.unified-context-toolbar {font-size:13px;}
-.voice-dialog .unified-context-toolbar .button-secondary,.voice-dialog .unified-context-toolbar .icon-button {color:#cbe8d6;background:#c1ffe50b;border-color:#c6ffe225;}
 .voice-dialog [class~="bg-white"] {background-color:#163d30;}
 .voice-dialog select,.voice-dialog input {background-color:#0d3026;color:#e1f5e8;}
 .voice-dialog .analyst-reply {padding:18px 0;}

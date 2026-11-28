@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useSeason } from '../contexts/SeasonContext';
+import { getTodayIstIso, resolveRecordClassForEdition } from '../lib/dateIst';
 import { ANSWERING_MS, deriveOrbState, ERROR_FLASH_MS, type OrbState } from '../lib/orbState';
 import {
   SPEECH_ACTIVITY_EVENT,
@@ -22,13 +23,11 @@ import {
   newClientRequestId,
   fetchAnalystConversation,
   getAnalystPermissionProfile,
-  getDefaultAnalystEditionForClass,
   loadSavedAnalystViews,
   matchVoiceActionCommand,
   saveAnalystView,
   sendAnalystChatMessage,
   submitAiFeedback,
-  tryResolveMetricShortcut,
 } from '../services/analystApi';
 import { fetchAnalyticsDataVersion } from '../services/analyticsApi';
 import {
@@ -131,10 +130,6 @@ export interface UseGrowthAnalystSessionResult {
   actions: AiActionRecord[];
   latestStructured: AiStructuredResponse | null;
   filters: GrowthAnalystSessionFilterState;
-  setFilters: React.Dispatch<
-    React.SetStateAction<GrowthAnalystSessionFilterState>
-  >;
-  setRecordClass: (nextClass: AiRecordClass) => void;
   dataVersion: string | number | null;
   dataVersionChanged: boolean;
   sending: boolean;
@@ -197,8 +192,15 @@ export function useGrowthAnalystSession(
   contextMeta: GrowthAnalystWorkspaceContextMeta,
   onAfterActionExecuted?: () => void
 ): UseGrowthAnalystSessionResult {
-  const { status: authStatus } = useAuth();
+  const { status: authStatus, config } = useAuth();
   const season = useSeason();
+  const configuredEdition = config?.edition_id_default;
+  const defaultEdition = configuredEdition && resolveRecordClassForEdition(configuredEdition) !== 'historical_synthetic'
+    ? configuredEdition
+    : season.editions.find((edition) => edition.is_current && edition.record_class === 'live')?.edition_id ?? 'ED-2026-DEMO';
+  const defaultRecordClass = resolveRecordClassForEdition(defaultEdition,
+    season.editions.find((edition) => edition.edition_id === defaultEdition)?.record_class);
+  const workspaceMatchesAnalyst = season.editionId === defaultEdition && season.recordClass === defaultRecordClass;
   const [conversationId, setConversationId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const paramId = new URLSearchParams(window.location.search).get(
@@ -211,11 +213,6 @@ export function useGrowthAnalystSession(
   const [actionsMap, setActionsMap] = useState<Record<string, AiActionRecord>>(
     {}
   );
-  const [filters, setFilters] = useState<GrowthAnalystSessionFilterState>(() => ({
-    record_class: season.recordClass,
-    edition_id: season.editionId,
-    as_of: season.asOf,
-  }));
   const [dataVersion, setDataVersion] = useState<string | number | null>(null);
   const [dataVersionChanged, setDataVersionChanged] = useState(false);
 
@@ -285,16 +282,6 @@ export function useGrowthAnalystSession(
     setViewPreviewPending(Boolean(spec));
   }, []);
 
-  // Sync analyst scope whenever global season switcher changes
-  useEffect(() => {
-    setFilters((prev) => ({
-      ...prev,
-      record_class: season.recordClass,
-      edition_id: season.editionId,
-      as_of: season.asOf,
-    }));
-  }, [season.recordClass, season.editionId, season.asOf]);
-
   const refreshQuota = useCallback(async () => {
     const nextQuota = await fetchAiQuota();
     if (nextQuota) {
@@ -354,17 +341,6 @@ export function useGrowthAnalystSession(
     fetchAnalystConversation(conversationId, controller.signal)
       .then((conv) => {
         setMessages(conv.messages);
-        if (conv.record_class) {
-          setFilters((prev) => ({
-            ...prev,
-            record_class: conv.record_class ?? prev.record_class,
-            edition_id:
-              conv.edition_id ??
-              getDefaultAnalystEditionForClass(
-                conv.record_class ?? prev.record_class
-              ),
-          }));
-        }
         if (conv.data_version !== undefined && conv.data_version !== null) {
           lastObservedVersionRef.current = conv.data_version;
           setDataVersion(conv.data_version);
@@ -396,37 +372,6 @@ export function useGrowthAnalystSession(
 
     return () => controller.abort();
   }, [authStatus, conversationId, messages.length]);
-
-  // Build active filter scope using explicit user filters only (never inherited silently from view_context)
-  const effectiveRequestFilters = useMemo(() => {
-    const out: Record<string, string | undefined> = {};
-    if (filters.campaign_id && filters.campaign_id !== 'all') {
-      out.campaign_id = filters.campaign_id;
-    }
-    if (filters.channel_id && filters.channel_id !== 'all') {
-      out.channel_id = filters.channel_id;
-    }
-    if (filters.bet_id && filters.bet_id !== 'all') {
-      out.bet_id = filters.bet_id;
-    }
-    if (filters.owner_id && filters.owner_id !== 'all') {
-      out.owner_id = filters.owner_id;
-    }
-    if (filters.category_id && filters.category_id !== 'all') {
-      out.category_id = filters.category_id;
-    }
-    return out;
-  }, [filters]);
-
-  const setRecordClass = useCallback((nextClass: AiRecordClass) => {
-    setFilters((prev) => ({
-      ...prev,
-      record_class: nextClass,
-      edition_id: getDefaultAnalystEditionForClass(nextClass),
-      campaign_id: undefined,
-      owner_id: undefined,
-    }));
-  }, []);
 
   const confirmAction = useCallback(
     async (actionId: string) => {
@@ -671,6 +616,11 @@ export function useGrowthAnalystSession(
       setSending(true);
       setError(null);
 
+      const filters = {
+        record_class: defaultRecordClass,
+        edition_id: defaultEdition,
+        as_of: getTodayIstIso(),
+      };
       const optimisticUserMessage: AiChatMessage = {
         message_id: `local-user-${Date.now()}`,
         role: 'user',
@@ -686,7 +636,9 @@ export function useGrowthAnalystSession(
       setMessages((prev) => [...prev, optimisticUserMessage]);
 
       try {
-        const selectedEntity = contextMeta.selectedCampaignId
+        const selectedEntity = !workspaceMatchesAnalyst
+          ? { entity_type: null, entity_id: null }
+          : contextMeta.selectedCampaignId
           ? { entity_type: 'campaign' as const, entity_id: contextMeta.selectedCampaignId }
           : contextMeta.selectedSponsorId
             ? { entity_type: 'sponsor' as const, entity_id: contextMeta.selectedSponsorId }
@@ -704,44 +656,30 @@ export function useGrowthAnalystSession(
           record_class: filters.record_class,
           edition_id: filters.edition_id,
           as_of: filters.as_of,
-          filters: effectiveRequestFilters,
           view_context: {
             screen: contextMeta.activeSection,
             entity_type: selectedEntity.entity_type,
             entity_id: selectedEntity.entity_id,
-            filters: effectiveRequestFilters,
             edition: filters.edition_id,
           },
         };
 
-        // Metric-card shortcut: answer direct metric queries without spending an AI call
-        const shortcutResult = await tryResolveMetricShortcut(
-          requestPayload
-        ).catch(() => null);
-
-        let structured;
-        if (shortcutResult) {
-          structured = shortcutResult;
-        } else {
-          setProgressSteps([]);
-          let polling = true;
-          const poll = async () => {
-            while (polling) {
-              await new Promise((r) => setTimeout(r, 450));
-              if (!polling) break;
-              const p = await fetchAiProgress(clientRequestId);
-              if (polling && p.steps.length > 0) setProgressSteps(p.steps);
-            }
-          };
-          void poll();
-          try {
-            structured = await sendAnalystChatMessage(requestPayload);
-          } finally {
-            polling = false;
+        setProgressSteps([]);
+        let polling = true;
+        const poll = async () => {
+          while (polling) {
+            await new Promise((resolve) => setTimeout(resolve, 450));
+            if (!polling) break;
+            const progress = await fetchAiProgress(clientRequestId);
+            if (polling && progress.steps.length > 0) setProgressSteps(progress.steps);
           }
-        }
+        };
+        void poll();
+        const structured = await sendAnalystChatMessage(requestPayload).finally(() => {
+          polling = false;
+        });
 
-        if (!structured.shortcut && structured.conversation_id) {
+        if (structured.conversation_id) {
           setConversationId(structured.conversation_id);
         }
 
@@ -817,8 +755,9 @@ export function useGrowthAnalystSession(
       contextMeta.selectedSponsorId,
       contextMeta.selectedTaskId,
       conversationId,
-      effectiveRequestFilters,
-      filters,
+      defaultEdition,
+      defaultRecordClass,
+      workspaceMatchesAnalyst,
       permissionProfile.canUseAnalyst,
       permissionProfile.verifiedByServer,
       setActiveViewSpec,
@@ -974,9 +913,11 @@ export function useGrowthAnalystSession(
     messages,
     actions,
     latestStructured,
-    filters,
-    setFilters,
-    setRecordClass,
+    filters: {
+      edition_id: latestStructured?.edition_id ?? defaultEdition,
+      record_class: latestStructured?.record_class ?? defaultRecordClass,
+      as_of: latestStructured?.as_of ?? getTodayIstIso(),
+    },
     dataVersion,
     dataVersionChanged,
     sending,

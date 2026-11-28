@@ -3,6 +3,14 @@ import type { ToolRunAccumulator } from './tools.ts';
 
 export type BasicAnalyticsIntent = 'signed' | 'signed_cash_followup' | 'partnership_counts' | 'deal_size' | 'target_pacing' | 'campaign_conversion' | 'campaign_leakage' | 'funnel_bottleneck' | 'handoff_explanation' | 'named_campaign_funnel' | 'campaign_pair' | 'historical_funnel_compare' | 'channel_performance' | 'channel_why' | 'channel_actions' | 'channel_full_diagnosis';
 const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+export function mentionsHistoricalEdition(question: string): boolean {
+  return /\b(?:2025|(?:last|previous|prior) (?:year|season|edition)|historical (?:edition|season|funnel))\b/i.test(question);
+}
+
+export function mentionsCurrentEdition(question: string): boolean {
+  return /\b(?:2026(?!-\d{2}-\d{2})|(?:current|this) (?:year|season|edition)|(?:demo|simulated) edition)\b/i.test(question);
+}
+
 export function historicalPacingDate(question: string): string | undefined {
   if (!/\b(?:against|versus|vs|progress|pacing|on track)\b/i.test(question) ||
       !/\b(?:target|goal|plan)s?\b/i.test(question) ||
@@ -40,7 +48,7 @@ export function basicAnalyticsIntent(question: string, hasFilters = false, previ
   if (/\bwhy\b/i.test(question) && /\bchannel\b/i.test(question) && /\b(?:strongest|better|performing)\b/i.test(question) && /\bchannel\b/i.test(previousQuestion)) return 'channel_why';
   if (/\bchannel\b/i.test(fullContext) && /\bwhy\b/i.test(fullContext) && /\b(?:three|3)\b/i.test(fullContext) && /\bactions?\b/i.test(fullContext) && /\b(?:based on|that diagnosis|this diagnosis)\b/i.test(fullContext) && /\bwhy\b/i.test(question) && /\bactions?\b/i.test(question)) return 'channel_full_diagnosis';
   if (/\bchannel\b/i.test(question) && /\b(?:strongest|best|leading|top)\b/i.test(question) && /\b(?:acquisition|results|performance|performing)\b/i.test(question)) return 'channel_performance';
-  if (/\b2025\b/i.test(question) && /\b2026\b/i.test(question) && /\b(funnel|conversion|channel|acquisition)\b/i.test(question)) return 'historical_funnel_compare';
+  if (mentionsHistoricalEdition(question) && mentionsCurrentEdition(question) && /\b(funnel|conversion|channel|acquisition)\b/i.test(question)) return 'historical_funnel_compare';
   if (/^why\b/i.test(question) && /\b(?:handoff|qualified leads?|qualified brands?)\b/i.test(fullContext) &&
       /\b(?:leak\w*|drop\w*|lost|stalled)\b/i.test(question)) return 'handoff_explanation';
   if (namedCampaignFunnelSubject(question)) return 'named_campaign_funnel';
@@ -70,7 +78,7 @@ const firstRow = (result: Record<string, unknown>) => (result.rows as Record<str
 const money = (v: unknown) => v === null || v === undefined ? 'Not computable' : '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 type Read = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 /** Fixed read plans, using the same permission-checked tools as model turns. No model requests. */
-export async function answerBasicAnalytics(intent: BasicAnalyticsIntent, read: Read, acc: ToolRunAccumulator, options: {question?: string; historical?: boolean} = {}): Promise<string> {
+export async function answerBasicAnalytics(intent: BasicAnalyticsIntent, read: Read, acc: ToolRunAccumulator, options: {question?: string; historical?: boolean; currentEdition?: {id: string; recordClass: 'live' | 'simulated'}} = {}): Promise<string> {
   const lines: string[] = [];
   if (intent === 'channel_performance' || intent === 'channel_why' || intent === 'channel_actions' || intent === 'channel_full_diagnosis') {
     const channels=['warm','inbound','cold'];
@@ -136,17 +144,18 @@ export async function answerBasicAnalytics(intent: BasicAnalyticsIntent, read: R
     }
     lines.push('', 'Source: selected edition and as-of date. M-13 uses an opportunity-level denominator.'+(options.historical?' M-14 uses a brand-level first-touch denominator.':''));
   } else if (intent === 'historical_funnel_compare') {
-    const editionIds=['ED-2025','ED-2026-DEMO'];
+    const currentEdition=options.currentEdition??{id:'ED-2026-DEMO',recordClass:'simulated'};
+    const editionIds=['ED-2025',currentEdition.id];
     const stageDefs=[['M-11','Meeting rate by channel'],['M-12','Proposal rate by channel (brand-level)'],['M-13','Proposal-to-win rate (opportunity-level)']];
     const channels=['warm','inbound','cold'];
     const paired=new Map<string,Record<string,unknown>>();
-    lines.push('Historical 2025 and simulated 2026 are evaluated as separate editions; no rows are pooled. Stage definitions and grains differ, so compare like-for-like only.');
+    lines.push(`Historical 2025 and the ${currentEdition.recordClass} current edition are evaluated separately. No rows are pooled. Compare matching measures at the same grain.`);
     let comparisonAsOf='';
     for(const edition_id of editionIds){
-      lines.push('',`### ${edition_id==='ED-2025'?'2025 historical':'2026 simulated'} (${edition_id})`,'| Channel | Stage | Numerator | Denominator | Rate |','|---|---|---:|---:|---:|');
+      lines.push('',`### ${edition_id==='ED-2025'?'2025 historical':`Current ${currentEdition.recordClass} edition`} (${edition_id})`,'| Channel | Stage | Numerator | Denominator | Rate |','|---|---|---:|---:|---:|');
       for(const channel of channels) for(const [id,label] of stageDefs){
         const result=await read('get_metric',{metric_id:id,edition_id,filters:{channel_group:channel}});
-        if(edition_id==='ED-2026-DEMO'&&typeof result.as_of==='string')comparisonAsOf=result.as_of;
+        if(edition_id===currentEdition.id&&typeof result.as_of==='string')comparisonAsOf=result.as_of;
         const row=(result.rows as Record<string,unknown>[]|undefined)?.[0];
         if(!row)throw new Error(`Missing ${id} result for ${edition_id}/${channel}`);
         paired.set(`${edition_id}:${channel}:${id}`,row);
@@ -157,7 +166,7 @@ export async function answerBasicAnalytics(intent: BasicAnalyticsIntent, read: R
     lines.push('', '### Directional comparison');
     const derivedEvidence:Record<string,unknown>[]=[];
     for(const channel of channels)for(const [id,label] of stageDefs){
-      const old=paired.get(`ED-2025:${channel}:${id}`),current=paired.get(`ED-2026-DEMO:${channel}:${id}`);
+      const old=paired.get(`ED-2025:${channel}:${id}`),current=paired.get(`${currentEdition.id}:${channel}:${id}`);
       if(!old?.computable||!current?.computable||old.value==null||current.value==null){lines.push(`- ${channel}, ${label}: no like-for-like rate comparison because at least one edition lacks a computable observation.`);continue;}
       const delta=(Number(current.value)-Number(old.value))*100;
       const movement=Math.abs(delta)<0.05?'is unchanged':delta>0?`improved ${delta.toFixed(1)} percentage points`:`declined ${Math.abs(delta).toFixed(1)} percentage points`;
@@ -166,7 +175,7 @@ export async function answerBasicAnalytics(intent: BasicAnalyticsIntent, read: R
       derivedEvidence.push({channel,metric_id:id,delta_percentage_points:Number(delta.toFixed(1)),sample_caution_floor:10,rate_2025:Number(old.value),rate_2026:Number(current.value)});
       lines.push(`- ${channel}, ${label}: ${movement} (${(Number(old.value)*100).toFixed(1)}% → ${(Number(current.value)*100).toFixed(1)}%; denominators ${cell(old.numerator)}/${cell(old.denominator)} → ${cell(current.numerator)}/${cell(current.denominator)}). ${caution}`);
     }
-    if(derivedEvidence.length)acc.toolResults.push({source:'server_derived_funnel_comparison',edition_id:'ED-2026-DEMO',record_class:'simulated',as_of:comparisonAsOf,rows:derivedEvidence});
+    if(derivedEvidence.length)acc.toolResults.push({source:'server_derived_funnel_comparison',edition_id:currentEdition.id,record_class:currentEdition.recordClass,as_of:comparisonAsOf,rows:derivedEvidence});
     lines.push('', 'Interpretation limits: meeting rate is met brands ÷ touched brands; proposal rate is proposed brands ÷ met brands; proposal-to-win is won opportunities ÷ proposal-stage opportunities. These rates have different denominators and must not be combined into one funnel count. Different data availability, cohort sizes and attribution can explain apparent movement; this comparison shows association, not causation.');
     await read('search_knowledge',{query:'2025 historical channel funnel calibration data availability sample size stage denominators'});
   } else if (intent === 'named_campaign_funnel') {

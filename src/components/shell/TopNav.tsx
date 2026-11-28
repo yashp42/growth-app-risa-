@@ -151,8 +151,7 @@ export function TopNav({
           </span>
         </nav>
 
-        {/* Global Edition Switcher */}
-        <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-[var(--color-border-subtle)]">
+        {activeSection !== 'growth-analyst' && <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-[var(--color-border-subtle)]">
           <label htmlFor="global-edition-switcher" className="sr-only">
             Festival edition season context
           </label>
@@ -172,12 +171,12 @@ export function TopNav({
           <span className="hidden xl:inline font-mono text-[12px] text-[var(--color-ink-subtle)] whitespace-nowrap">
             {recordClass === 'historical_synthetic' ? 'Historical data' : recordClass === 'simulated' ? 'Demo data' : 'Live data'}
           </span>
-        </div>
+        </div>}
       </div>
 
       {/* Right zone: Read-only/Audit notice, Search, Quick Add, Notifications, Identity & Sign out */}
       <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-        {isReadOnlyHistorical ? (
+        {activeSection === 'growth-analyst' ? null : isReadOnlyHistorical ? (
           <span
             className="hidden lg:inline-flex items-center gap-1.5 rounded border border-[var(--color-border)] bg-[var(--color-surface-subtle)] px-2.5 py-1 text-[12px] font-medium text-[var(--color-ink-muted)] whitespace-nowrap shrink-0"
             title={READ_ONLY_2025_MESSAGE}
@@ -369,7 +368,7 @@ export function TopNav({
                   {member?.member_id ?? ''}
                   {member?.roles.length ? ` · ${member.roles.join(', ')}` : ''}
                 </p>
-                <div className="mt-2 sm:hidden">
+                {activeSection !== 'growth-analyst' && <div className="mt-2 sm:hidden">
                   <label
                     htmlFor="mobile-edition-switcher"
                     className="block text-[12px] text-[var(--color-ink-subtle)]"
@@ -388,7 +387,7 @@ export function TopNav({
                       </option>
                     ))}
                   </select>
-                </div>
+                </div>}
               </div>
               <button
                 type="button"

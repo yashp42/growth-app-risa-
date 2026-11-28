@@ -1,4 +1,4 @@
-import { Lock, PanelRightOpen } from 'lucide-react';
+import { Lock, PanelRightOpen, RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { stopSpeaking,pauseSpeaking,resumeSpeaking } from '../../lib/speech';
 import { VoiceMode } from './VoiceMode';
@@ -7,7 +7,7 @@ import type { AiActionRecord, AiViewSpec } from '../../types/analyst';
 import type { NavSectionId } from '../../types/overview';
 import { ActionConfirmationDialog } from './ActionConfirmationDialog';
 import { AiViewRenderer } from './AiViewRenderer';
-import { DataContextHeader } from './DataContextHeader';
+import { ReadAloudToggle } from './ReadAloudToggle';
 import { EvidencePanel } from './EvidencePanel';
 import { GrowthAnalystChat } from './GrowthAnalystChat';
 import { ChatComposer } from './ChatComposer';
@@ -56,15 +56,8 @@ export function GrowthAnalystWorkspace({
   };
   const toggleVoiceMic=()=>{stopSpeaking();setVoiceMode(true);setVoicePaused(false);setMicError(null);commandVoice(session.voiceListening?'stop':'start');};
   const [evidenceOpen, setEvidenceOpen] = useState(false);
-  const [mobilePanel, setMobilePanel] = useState<'chat' | 'evidence' | 'actions'>(
-    'chat'
-  );
   const [pendingConfirmAction, setPendingConfirmAction] =
     useState<AiActionRecord | null>(null);
-
-  const pendingCount = session.actions.filter(
-    (a) => a.status === 'proposed'
-  ).length;
 
   const handleConfirmSubmit = async (actionId: string) => {
     await session.confirmAction(actionId);
@@ -75,26 +68,12 @@ export function GrowthAnalystWorkspace({
   return <div className="unified-analyst">
    {!canUse?<div role="alert" className="p-6"><Lock size={20}/>Growth Analyst access is restricted for this account.</div>:<VoiceMode embedded open state={session.orbState} listening={session.voiceListening} transcript={session.interimTranscript} messages={session.messages} paused={voicePaused} answer="" error={micError} step={session.progressSteps.at(-1)}
     onToggleMic={toggleVoiceMic} onTogglePause={togglePause} onStopSpeaking={stopSpeaking} onEndVoice={closeVoice} onClose={()=>{closeVoice();onOpenAiViewScreen?.('overview');}}
-    headerActions={<><DataContextHeader compact
-        filters={session.filters}
-        onChangeRecordClass={session.setRecordClass}
-        onChangeEdition={(edition_id) =>
-          session.setFilters((prev) => ({ ...prev, edition_id }))
-        }
-        onChangeAsOf={(as_of) =>
-          session.setFilters((prev) => ({ ...prev, as_of }))
-        }
-        dataVersion={session.dataVersion}
-        quota={session.quota}
-        conversationId={session.conversationId}
-        onResetConversation={session.resetConversation}
-        pendingActionCount={pendingCount}
-        mobilePanel={mobilePanel}
-        onChangeMobilePanel={setMobilePanel}
-        autoReadAloud={session.autoReadAloud}
-        readAloudSupported={session.readAloudSupported}
-        onChangeAutoReadAloud={on=>{if(!on)setVoiceMode(false);session.setAutoReadAloud(on);}}
-      /><button type="button" className="voice-back" aria-expanded={evidenceOpen} onClick={()=>setEvidenceOpen(v=>!v)}><PanelRightOpen size={16}/>Sources</button></>}
+    headerActions={<>
+      <ReadAloudToggle on={session.autoReadAloud} supported={session.readAloudSupported}
+        onChange={on=>{if(!on)setVoiceMode(false);session.setAutoReadAloud(on);}}/>
+      <button type="button" className="voice-back" aria-label="New conversation" title="New conversation" onClick={session.resetConversation}><RotateCcw size={16}/></button>
+      <button type="button" className="voice-back" aria-expanded={evidenceOpen} onClick={()=>setEvidenceOpen(v=>!v)}><PanelRightOpen size={16}/>Sources</button>
+    </>}
     content={<>{session.activeViewSpec?<AiViewRenderer viewSpec={session.activeViewSpec} isPreview={session.viewPreviewPending} onKeepView={()=>session.keepActiveView()} onUndoView={session.undoActiveView} onClearView={session.clearActiveView} onOpenScreen={onOpenAiViewScreen}/>:null}<GrowthAnalystChat embedded hideComposer
               messages={session.messages}
               actions={session.actions}

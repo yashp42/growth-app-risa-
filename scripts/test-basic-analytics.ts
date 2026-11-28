@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { answerBasicAnalytics, basicAnalyticsIntent } from '../server/llm/basicAnalytics.ts';
+import { answerBasicAnalytics, basicAnalyticsIntent, mentionsCurrentEdition, mentionsHistoricalEdition } from '../server/llm/basicAnalytics.ts';
 import { hasInternalToolLeak } from '../server/llm/responsePolicy.ts';
 import { verifyAnswerNumbers } from '../server/llm/answerCheck.ts';
 import type { ToolRunAccumulator } from '../server/llm/tools.ts';
@@ -52,6 +52,22 @@ test('[MOCKED] historical funnel reads each edition separately and labels all st
  assert.ok(calls.some(x=>x.edition_id==='ED-2025'));assert.ok(calls.some(x=>x.edition_id==='ED-2026-DEMO'));
  assert.match(answer,/5 \| 10 \| 50\.0%/);assert.match(answer,/different denominators/);assert.match(answer,/unchanged/);
  assert.equal(verifyAnswerNumbers(answer,{toolResults:acc.toolResults,knowledgeTexts:[],userQuestion:''}).passed,true);
+});
+test('relative historical questions use the prior edition and compare with the configured live edition', async () => {
+ const historicalQuestion = 'How much cash did we collect last year?';
+ assert.equal(mentionsHistoricalEdition(historicalQuestion), true);
+ assert.equal(mentionsHistoricalEdition('How much cash have we collected?'), false);
+ assert.equal(mentionsCurrentEdition('Show 2025 invoices as of 2026-01-09'), false);
+ const comparison = 'Compare last season’s funnel with this season’s funnel.';
+ assert.equal(basicAnalyticsIntent(comparison), 'historical_funnel_compare');
+ const editions = new Set<unknown>();
+ const answer = await answerBasicAnalytics('historical_funnel_compare', async (name, args) => {
+  if (name === 'search_knowledge') return {};
+  editions.add(args.edition_id);
+  return { rows: [{ computable: true, value: 0.5, numerator: 5, denominator: 10 }] };
+ }, accumulator(), { currentEdition: { id: 'ED-2026-LIVE', recordClass: 'live' } });
+ assert.deepEqual([...editions], ['ED-2025', 'ED-2026-LIVE']);
+ assert.match(answer, /Current live edition \(ED-2026-LIVE\)/);
 });
 test('[MOCKED] three-turn channel diagnosis retains context and ties recommendations to evidence',async()=>{
  const start='Which channel is currently giving us the strongest sponsorship acquisition results? Compare its performance with the other channels using the available data.';
