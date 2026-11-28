@@ -1386,6 +1386,9 @@ export function createAiApiRouter(
     const readTool = (...params: Parameters<typeof executeReadTool>) => {
       const [name,raw,ctx,evidence]=params;
       let args=raw;
+      if(historicalRead && ['get_metric','get_series','get_sponsor_metrics','list_records'].includes(name) && raw && typeof raw==='object'){
+        args={...raw,edition_id:editionId};
+      }
       if(name==='search_knowledge' && raw && typeof raw==='object') {
         const search=raw as Record<string,unknown>;
         const followup=/^(?:and |what about|how about|why|which of (?:them|those)|what next|tell me more)/i.test(question);

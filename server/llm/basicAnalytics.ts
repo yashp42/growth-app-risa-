@@ -51,7 +51,7 @@ export function basicAnalyticsIntent(question: string, hasFilters = false, previ
   }
   if (/\b(?:campaigns?|channels?)\b/i.test(question) && /\bqualified\s+(?:(?:sponsorship\s+)?(?:leads?|opportunities|prospects?)|brands?)\b/i.test(question) && /\b(?:leak(?:ing|age)?|los(?:e|ing|t)|drop[- ]?off|before\s+(?:they\s+)?(?:become|turn\s+into))\b/i.test(question)) return 'campaign_leakage';
   if (/\b(?:19\d{2}|20(?:0\d|1\d|2[0-4]|[3-9]\d))\b/.test(question)) return null;
-  const q = question.trim().replace(/[?!.]+$/, '').toLowerCase();
+  const q = question.trim().replace(/[?!.]+$/, '').toLowerCase().replace(/(?:in|for) (?:the )?(202[56]) edition$/, 'in $1');
   if (/^(?:how many|count|number of|show (?:me )?(?:the )?(?:number of)?)\b/.test(q) &&
       /\bconfirmed\b/.test(q) && /\b(?:deals|partnerships|opportunities|sponsors|brands)\b/.test(q) &&
       !/\b(?:by|per|campaign|channel|owner|compare|target)\b/.test(q)) return 'partnership_counts';
